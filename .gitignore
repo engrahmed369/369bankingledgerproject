@@ -1,0 +1,21 @@
+# Secrets & Environment Files
+.env
+**/.env
+**/.env.local
+**/.env.*.local
+
+# Python & Virtual Environment
+backend/venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Next.js & Node
+**/node_modules/
+frontend/.next/
+frontend/out/
+npm-debug.log*
+
+# macOS & Editor
+.DS_Store
+.vscode/
