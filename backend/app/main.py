@@ -48,6 +48,16 @@ IP_MAX_AUTH_REQUESTS = 5
 IP_BAN_SECONDS = 60
 
 
+def _get_client_ip(request) -> str:
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip:
+        return cf_ip
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @app.middleware("http")
 async def zero_db_rate_shield(request, call_next):
     if request.method == "OPTIONS":
@@ -55,7 +65,7 @@ async def zero_db_rate_shield(request, call_next):
 
     path = request.url.path
     if path.startswith("/auth/"):
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _get_client_ip(request)
         now_ts = time.time()
 
         with _RATE_LOCK:
@@ -154,10 +164,7 @@ def register_failed_attempt(user: User, db: Session, now: datetime, reason: str)
         status_code=401,
         detail=f"{reason} ({remaining} attempt(s) left before {LOCKOUT_MINUTES}-min lock).",
     )
-
-
-def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db),
 ) -> User:
     token = credentials.credentials

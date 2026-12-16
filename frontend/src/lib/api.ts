@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || "/api").replace(/\/$/, "");
 
 export class ApiError extends Error {
   status: number;
@@ -75,7 +75,31 @@ async function apiRequest<T>(
   };
   if (token) headers["Authorization"] = `Bearer ${token}`;
 
-  const res = await fetch(`${API_URL}${path}`, { ...options, headers });
+  const method = (options.method || "GET").toUpperCase();
+  const canRetryOnNetworkError =
+    method === "GET" ||
+    path.startsWith("/auth/") ||
+    Boolean(extraHeaders && extraHeaders["Idempotency-Key"]);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, { ...options, headers });
+  } catch (firstErr) {
+    if (!canRetryOnNetworkError) {
+      throw new ApiError("Network connection interrupted. Please try again.", 0);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    try {
+      res = await fetch(`${API_URL}${path}`, { ...options, headers });
+    } catch {
+      throw new ApiError(
+        firstErr instanceof Error && firstErr.message !== "Failed to fetch"
+          ? firstErr.message
+          : "Network connection interrupted. Please try again.",
+        0
+      );
+    }
+  }
   const retryHeader = res.headers.get("Retry-After");
   const retryAfter = retryHeader ? Number(retryHeader) : undefined;
 

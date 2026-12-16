@@ -42,6 +42,16 @@ class HardResetReq(BaseModel):
     new_password: str
 
 
+def _get_client_ip(request: Request) -> str:
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip:
+        return cf_ip
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
     if dt is None:
         return None
@@ -120,7 +130,7 @@ def install_hardened_auth(app: FastAPI, get_db):
         if existing and existing.is_verified:
             raise HTTPException(status_code=400, detail="An account with this email already exists")
 
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _get_client_ip(request)
         if existing:
             _enforce_otp_throttle(existing, client_ip, now)
             user = existing
@@ -188,7 +198,7 @@ def install_hardened_auth(app: FastAPI, get_db):
     def hardened_forgot_password(payload: HardForgotReq, request: Request, response: Response, db: Session = Depends(get_db)):
         now = datetime.now(timezone.utc)
         email = payload.email.strip().lower()
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _get_client_ip(request)
         user = db.query(User).filter(User.email == email).first()
 
         if not user:

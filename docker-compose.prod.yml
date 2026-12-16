@@ -21,9 +21,12 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: https://ledger-api.369aiventures.com
+        NEXT_PUBLIC_API_URL: /api
+        INTERNAL_API_URL: http://backend:8000
     container_name: banking_ledger_ui
     restart: unless-stopped
+    environment:
+      INTERNAL_API_URL: http://backend:8000
     depends_on:
       - backend
     expose:

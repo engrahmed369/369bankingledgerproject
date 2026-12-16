@@ -72,23 +72,27 @@ def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str, e
     smtp_from = os.getenv("SMTP_FROM", ses_sender).strip()
 
     if smtp_host and smtp_user and smtp_pass:
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = smtp_from
-        msg["To"] = to_email
-        msg.set_content(plain_body)
-        msg.add_alternative(html_body, subtype="html")
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = subject
+            msg["From"] = smtp_from
+            msg["To"] = to_email
+            msg.set_content(plain_body)
+            msg.add_alternative(html_body, subtype="html")
 
-        if smtp_port == 465:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
-                server.starttls()
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-        return True
+            if smtp_port == 465:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                    server.starttls()
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+            print(f"[SMTP SENT] Host: {smtp_host} | To: {to_email}")
+            return True
+        except Exception as smtp_err:
+            print(f"[SMTP ERROR] Host: {smtp_host} | {smtp_err}")
 
     print("=" * 64)
     print("[EMAIL LOCAL PREVIEW — SES & SMTP NOT CONFIGURED]")
