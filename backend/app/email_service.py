@@ -1,18 +1,14 @@
 import os
 import smtplib
 from email.message import EmailMessage
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import load_dotenv
 
 load_dotenv()
 
 
-def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str, expires_minutes: int = 5) -> bool:
-    smtp_host = os.getenv("SMTP_HOST", "").strip()
-    smtp_port = int(os.getenv("SMTP_PORT", "465").strip() or "465")
-    smtp_user = os.getenv("SMTP_USER", "").strip()
-    smtp_pass = os.getenv("SMTP_PASS", "").strip()
-    smtp_from = os.getenv("SMTP_FROM", smtp_user or "security@369aiventures.com").strip()
-
+def _build_message(to_email: str, full_name: str, otp_code: str, purpose: str, expires_minutes: int) -> tuple[str, str, str]:
     subject = f"[369 US Core Banking] {purpose} Code (Expires in {expires_minutes} Minutes)"
     plain_body = (
         f"Hello {full_name or 'Customer'},\n\n"
@@ -40,29 +36,63 @@ def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str, e
       <p style="font-size:12px;color:#94a3b8;margin-top:24px;">369 US Core Banking — Automated Security Notification</p>
     </div>
     """
+    return subject, plain_body, html_body
 
-    if not (smtp_host and smtp_user and smtp_pass):
-        print("=" * 64)
-        print(f"[EMAIL LOCAL PREVIEW — SET SMTP_* IN backend/.env FOR LIVE MAIL]")
-        print(f"To: {to_email} | Subject: {subject}")
-        print(plain_body.strip())
-        print("=" * 64)
-        return False
 
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = smtp_from
-    msg["To"] = to_email
-    msg.set_content(plain_body)
-    msg.add_alternative(html_body, subtype="html")
+def send_otp_email(to_email: str, full_name: str, otp_code: str, purpose: str, expires_minutes: int = 5) -> bool:
+    subject, plain_body, html_body = _build_message(to_email, full_name, otp_code, purpose, expires_minutes)
 
-    if smtp_port == 465:
-        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-    else:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
-            server.starttls()
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-    return True
+    ses_region = os.getenv("AWS_REGION", "us-east-2").strip() or "us-east-2"
+    ses_sender = os.getenv("SES_SENDER_EMAIL", os.getenv("SMTP_FROM", "noreply@369aiventures.com")).strip()
+
+    try:
+        ses = boto3.client("sesv2", region_name=ses_region)
+        resp = ses.send_email(
+            FromEmailAddress=ses_sender,
+            Destination={"ToAddresses": [to_email]},
+            Content={
+                "Simple": {
+                    "Subject": {"Data": subject, "Charset": "UTF-8"},
+                    "Body": {
+                        "Text": {"Data": plain_body, "Charset": "UTF-8"},
+                        "Html": {"Data": html_body, "Charset": "UTF-8"},
+                    },
+                }
+            },
+        )
+        print(f"[SES SENT] To: {to_email} | MessageId: {resp.get('MessageId')}")
+        return True
+    except (ClientError, BotoCoreError, Exception) as ses_err:
+        print(f"[SES ERROR] {ses_err}")
+
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", "465").strip() or "465")
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip()
+    smtp_from = os.getenv("SMTP_FROM", ses_sender).strip()
+
+    if smtp_host and smtp_user and smtp_pass:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = smtp_from
+        msg["To"] = to_email
+        msg.set_content(plain_body)
+        msg.add_alternative(html_body, subtype="html")
+
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                server.starttls()
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        return True
+
+    print("=" * 64)
+    print("[EMAIL LOCAL PREVIEW — SES & SMTP NOT CONFIGURED]")
+    print(f"To: {to_email} | Subject: {subject}")
+    print(plain_body.strip())
+    print("=" * 64)
+    return False
