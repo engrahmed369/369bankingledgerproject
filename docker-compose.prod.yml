@@ -1,0 +1,49 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: banking_ledger_api
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    environment:
+      ENVIRONMENT: production
+      AWS_REGION: us-east-2
+      S3_VAULT_BUCKET: 369-banking-ledger-production-435123499229
+    expose:
+      - "8000"
+    networks:
+      - ledger_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: https://api.ledger.369aiventures.com
+    container_name: banking_ledger_ui
+    restart: unless-stopped
+    depends_on:
+      - backend
+    expose:
+      - "3000"
+    networks:
+      - ledger_net
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: banking_ledger_tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - ledger_net
+
+networks:
+  ledger_net:
+    driver: bridge

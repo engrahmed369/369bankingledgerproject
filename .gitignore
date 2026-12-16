@@ -19,3 +19,13 @@ npm-debug.log*
 # macOS & Editor
 .DS_Store
 .vscode/
+us_demo_accounts.txt
+
+# Terraform state & sensitive variable files
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+*.tfplan
+.env.prod
