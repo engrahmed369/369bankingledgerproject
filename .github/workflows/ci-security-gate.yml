@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify no .env or key files tracked
         run: |
-          if git ls-files | grep -qE '(^|/)\.env($|\.)|us_demo_accounts|\.pem$|\.key$'; then
+          if git ls-files | grep -vE '(^|/).env.example$' | grep -qE '(^|/)\.env($|\.)|us_demo_accounts|\.pem$|\.key$'; then
             echo "ERROR: Sensitive file tracked in repository!"
             exit 1
           fi
