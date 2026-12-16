@@ -29,3 +29,6 @@ us_demo_accounts.txt
 !*.tfvars.example
 *.tfplan
 .env.prod
+*.tsbuildinfo
+tfplan
+*.tfstate*

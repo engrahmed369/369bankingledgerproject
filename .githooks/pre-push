@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -e
+
+echo "=========================================="
+echo "[GIT GATE] Running Pre-Push Security Checks"
+echo "=========================================="
+
+# 1. Block sensitive files (.env, .pem, .key, tfplan) while allowing .env.example
+if git ls-files | grep -vE '(^|/)\.env\.example$' | grep -iE '(^|/)\.env(\.|$)|\.pem$|\.key$|(^|/)tfplan$|\.tfstate'; then
+  echo "[BLOCKED] Sensitive file (.env / .pem / .key / tfplan) is tracked in Git!"
+  exit 1
+fi
+
+# 2. Scan tracked source files for accidental hardcoded AWS keys or private keys
+if git grep -nE 'AKIA[0-9A-Z]{16}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!.githooks/*' ':!.github/*'; then
+  echo "[BLOCKED] Hardcoded secret or private key detected in tracked files!"
+  exit 1
+fi
+
+# 3. Backend Python SAST (Bandit) & Dependency Audit (pip-audit)
+echo "[CHECK 1/3] Backend Bandit SAST & pip-audit..."
+cd backend
+./venv/bin/bandit -r app/ -ll -q
+./venv/bin/pip-audit -r requirements.txt --progress-spinner off
+cd ..
+
+# 4. Frontend Dependency Audit & TypeScript Check
+echo "[CHECK 2/3] Frontend npm audit & TypeScript..."
+cd frontend
+npm audit --omit=dev --audit-level=high
+npx tsc --noEmit
+cd ..
+
+echo "[CHECK 3/3] Secrets & Tracked Files Clean."
+echo "=========================================="
+echo "[PASSED] All Security Gates Green. Pushing..."
+echo "=========================================="

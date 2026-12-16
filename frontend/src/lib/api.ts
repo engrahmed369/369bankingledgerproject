@@ -1,5 +1,15 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
+export class ApiError extends Error {
+  status: number;
+  retryAfter?: number;
+  constructor(message: string, status: number, retryAfter?: number) {
+    super(message);
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
 export interface LedgerTransaction {
   tx_ref: string;
   type: "CREDIT" | "DEBIT";
@@ -21,16 +31,12 @@ export interface AccountSummary {
   transactions: LedgerTransaction[];
 }
 
-export interface SignupResponse {
+export interface AuthActionResponse {
   message: string;
-  email: string;
-  dev_otp_code: string;
-}
-
-export interface VerifyOtpResponse {
-  message: string;
-  iban: string;
-  balance: string;
+  email?: string;
+  email_sent?: boolean;
+  cooldown_seconds?: number;
+  otp_expires_in_seconds?: number;
 }
 
 export interface LoginResponse {
@@ -46,22 +52,12 @@ export interface AccountLookupResponse {
   is_self: boolean;
 }
 
-export interface DepositResponse {
+export interface MoneyResponse {
   message: string;
   tx_ref: string;
   type: string;
   amount: string;
-  balance_after: string;
-  created_at: string;
-  idempotent_replay?: boolean;
-}
-
-export interface TransferResponse {
-  message: string;
-  tx_ref: string;
-  type: string;
-  amount: string;
-  receiver_iban: string;
+  receiver_iban?: string;
   balance_after: string;
   created_at: string;
   idempotent_replay?: boolean;
@@ -77,131 +73,111 @@ async function apiRequest<T>(
     "Content-Type": "application/json",
     ...(extraHeaders || {}),
   };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
 
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+  const res = await fetch(`${API_URL}${path}`, { ...options, headers });
+  const retryHeader = res.headers.get("Retry-After");
+  const retryAfter = retryHeader ? Number(retryHeader) : undefined;
+
+  let data: Record<string, unknown> = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
   }
 
-  const response = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers,
-  });
-
-  const data = await response.json();
-
-  if (!response.ok) {
-    const errorMessage =
-      typeof data.detail === "string"
-        ? data.detail
-        : Array.isArray(data.detail)
-        ? data.detail[0]?.msg || "Validation failed"
-        : "Something went wrong";
-    throw new Error(errorMessage);
+  if (!res.ok) {
+    const detail = data.detail;
+    const msg =
+      typeof detail === "string"
+        ? detail
+        : Array.isArray(detail) && detail[0]?.msg
+        ? String(detail[0].msg)
+        : "Request failed";
+    throw new ApiError(msg, res.status, Number.isFinite(retryAfter) ? retryAfter : undefined);
   }
-
   return data as T;
 }
 
-export function signupUser(
-  email: string,
-  password: string,
-  full_name: string,
-  ssn: string
-) {
-  return apiRequest<SignupResponse>("/auth/signup", {
+export const signupUser = (email: string, password: string, full_name: string, ssn: string) =>
+  apiRequest<AuthActionResponse>("/auth/signup", {
     method: "POST",
     body: JSON.stringify({ email, password, full_name, ssn }),
   });
-}
 
-export function verifyUserOtp(email: string, otp_code: string) {
-  return apiRequest<VerifyOtpResponse>("/auth/verify-otp", {
+export const verifyUserOtp = (email: string, otp_code: string) =>
+  apiRequest<{ message: string; iban: string }>("/auth/verify-otp", {
     method: "POST",
     body: JSON.stringify({ email, otp_code }),
   });
-}
 
-export function loginUser(email: string, password: string) {
-  return apiRequest<LoginResponse>("/auth/login", {
+export const loginUser = (email: string, password: string) =>
+  apiRequest<LoginResponse>("/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
   });
-}
 
-export function requestPasswordReset(email: string, ssn: string) {
-  return apiRequest<SignupResponse>("/auth/forgot-password", {
+export const requestPasswordReset = (email: string) =>
+  apiRequest<AuthActionResponse>("/auth/forgot-password", {
     method: "POST",
-    body: JSON.stringify({ email, ssn }),
+    body: JSON.stringify({ email }),
   });
-}
 
-export function confirmPasswordReset(
-  email: string,
-  otp_code: string,
-  new_password: string
-) {
-  return apiRequest<{ message: string }>("/auth/reset-password", {
+export const confirmPasswordReset = (email: string, otp_code: string, new_password: string) =>
+  apiRequest<{ message: string }>("/auth/reset-password", {
     method: "POST",
     body: JSON.stringify({ email, otp_code, new_password }),
   });
-}
 
-export function changeAccountPassword(
-  token: string,
-  current_password: string,
-  new_password: string
-) {
-  return apiRequest<{ message: string }>(
+export const changeAccountPassword = (token: string, current_password: string, new_password: string) =>
+  apiRequest<{ message: string }>(
     "/auth/change-password",
-    {
-      method: "POST",
-      body: JSON.stringify({ current_password, new_password }),
-    },
+    { method: "POST", body: JSON.stringify({ current_password, new_password }) },
     token
   );
-}
 
-export function closeBankAccount(
-  token: string,
-  password: string,
-  reason?: string
-) {
-  return apiRequest<{ message: string; iban: string; closed_at: string }>(
+export const closeBankAccount = (token: string, password: string, reason?: string) =>
+  apiRequest<{ message: string; iban: string; closed_at: string }>(
     "/account/close",
-    {
-      method: "POST",
-      body: JSON.stringify({ password, reason: reason || null }),
-    },
+    { method: "POST", body: JSON.stringify({ password, reason: reason || null }) },
     token
   );
-}
 
-export function fetchMyAccount(token: string) {
-  return apiRequest<AccountSummary>("/account/me", { method: "GET" }, token);
-}
+export const fetchMyAccount = (token: string) =>
+  apiRequest<AccountSummary>("/account/me", { method: "GET" }, token);
 
-export function lookupAccountByNumber(token: string, accountNumber: string) {
-  return apiRequest<AccountLookupResponse>(
+export const lookupAccountByNumber = (token: string, accountNumber: string) =>
+  apiRequest<AccountLookupResponse>(
     `/account/lookup/${encodeURIComponent(accountNumber.trim().toUpperCase())}`,
     { method: "GET" },
     token
   );
-}
 
-export function depositMoney(token: string, amount: number, description?: string, idempotencyKey?: string) {
-  return apiRequest<DepositResponse>(
+export const depositMoney = (token: string, amount: number, description?: string, idempotencyKey?: string) =>
+  apiRequest<MoneyResponse>(
     "/account/deposit",
     { method: "POST", body: JSON.stringify({ amount, description: description || null }) },
     token,
     idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined
   );
-}
 
-export function transferMoney(token: string, receiver_iban: string, amount: number, description?: string, idempotencyKey?: string) {
-  return apiRequest<TransferResponse>(
+export const transferMoney = (
+  token: string,
+  receiver_iban: string,
+  amount: number,
+  description?: string,
+  idempotencyKey?: string
+) =>
+  apiRequest<MoneyResponse>(
     "/account/transfer",
-    { method: "POST", body: JSON.stringify({ receiver_iban: receiver_iban.trim().toUpperCase(), amount, description: description || null }) },
+    {
+      method: "POST",
+      body: JSON.stringify({
+        receiver_iban: receiver_iban.trim().toUpperCase(),
+        amount,
+        description: description || null,
+      }),
+    },
     token,
     idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined
   );
-}

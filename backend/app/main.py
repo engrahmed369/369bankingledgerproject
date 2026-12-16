@@ -702,3 +702,6 @@ def transfer_funds(
     except HTTPException:
         db.rollback()
         raise
+
+from app.auth_hardening import install_hardened_auth
+install_hardened_auth(app, get_db)

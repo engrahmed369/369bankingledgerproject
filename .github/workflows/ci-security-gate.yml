@@ -1,0 +1,69 @@
+name: 369 Banking Ledger — DevSecOps Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  secret-and-hygiene-check:
+    name: Secret & Tracked File Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify no .env or key files tracked
+        run: |
+          if git ls-files | grep -qE '(^|/)\.env($|\.)|us_demo_accounts|\.pem$|\.key$'; then
+            echo "ERROR: Sensitive file tracked in repository!"
+            exit 1
+          fi
+      - name: Scan for hardcoded AWS/Private keys
+        run: |
+          if git grep -nE 'AKIA[0-9A-Z]{16}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!.githooks/*' ':!.github/*'; then
+            echo "ERROR: Hardcoded secret found!"
+            exit 1
+          fi
+
+  backend-security-and-lint:
+    name: Backend SAST (Bandit) & SCA (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies & security scanners
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pip-audit bandit
+      - name: Run Bandit SAST
+        run: bandit -r backend/app/ -ll
+      - name: Run pip-audit CVE scan
+        run: pip-audit -r backend/requirements.txt
+
+  frontend-security-and-build:
+    name: Frontend Audit, TypeScript & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Production dependency audit
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+      - name: TypeScript & Production Build
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+        run: |
+          npx tsc --noEmit
+          npm run build
