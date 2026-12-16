@@ -53,6 +53,7 @@ export interface DepositResponse {
   amount: string;
   balance_after: string;
   created_at: string;
+  idempotent_replay?: boolean;
 }
 
 export interface TransferResponse {
@@ -63,15 +64,18 @@ export interface TransferResponse {
   receiver_iban: string;
   balance_after: string;
   created_at: string;
+  idempotent_replay?: boolean;
 }
 
 async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
-  token?: string
+  token?: string,
+  extraHeaders?: Record<string, string>
 ): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...(extraHeaders || {}),
   };
 
   if (token) {
@@ -184,33 +188,20 @@ export function lookupAccountByNumber(token: string, accountNumber: string) {
   );
 }
 
-export function depositMoney(token: string, amount: number, description?: string) {
+export function depositMoney(token: string, amount: number, description?: string, idempotencyKey?: string) {
   return apiRequest<DepositResponse>(
     "/account/deposit",
-    {
-      method: "POST",
-      body: JSON.stringify({ amount, description: description || null }),
-    },
-    token
+    { method: "POST", body: JSON.stringify({ amount, description: description || null }) },
+    token,
+    idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined
   );
 }
 
-export function transferMoney(
-  token: string,
-  receiver_iban: string,
-  amount: number,
-  description?: string
-) {
+export function transferMoney(token: string, receiver_iban: string, amount: number, description?: string, idempotencyKey?: string) {
   return apiRequest<TransferResponse>(
     "/account/transfer",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        receiver_iban: receiver_iban.trim().toUpperCase(),
-        amount,
-        description: description || null,
-      }),
-    },
-    token
+    { method: "POST", body: JSON.stringify({ receiver_iban: receiver_iban.trim().toUpperCase(), amount, description: description || null }) },
+    token,
+    idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined
   );
 }

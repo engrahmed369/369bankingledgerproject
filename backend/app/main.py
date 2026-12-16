@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import random
 import uuid
@@ -8,14 +10,15 @@ from typing import Optional
 import bcrypt
 import jwt
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import b
-from app.models import Account, LedgerEntry, User, cd
+from app.models import Account, IdempotencyKey, LedgerEntry, User, cd
 
 load_dotenv()
 
@@ -564,51 +567,84 @@ def lookup_account_holder(
     }
 
 
+def compute_request_hash(payload_dict: dict) -> str:
+    return hashlib.sha256(json.dumps(payload_dict, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def clean_idempotency_key(raw_key: Optional[str]) -> Optional[str]:
+    if not isinstance(raw_key, str) or not raw_key.strip():
+        return None
+    val = raw_key.strip()
+    if len(val) > 128:
+        raise HTTPException(status_code=400, detail="Idempotency-Key max 128 chars")
+    return val
+
+
+def claim_idempotency_key(db: Session, user_id: int, endpoint: str, idem_key: Optional[str], req_hash: str):
+    if not idem_key:
+        return None, None
+    row = IdempotencyKey(user_id=user_id, endpoint=endpoint, idempotency_key=idem_key, request_hash=req_hash)
+    try:
+        with db.begin_nested():
+            db.add(row)
+            db.flush()
+        return row, None
+    except IntegrityError:
+        existing = (
+            db.query(IdempotencyKey)
+            .filter(
+                IdempotencyKey.user_id == user_id,
+                IdempotencyKey.endpoint == endpoint,
+                IdempotencyKey.idempotency_key == idem_key,
+            )
+            .first()
+        )
+        if not existing:
+            raise HTTPException(status_code=409, detail="Duplicate request conflict — retry.")
+        if existing.request_hash != req_hash:
+            raise HTTPException(status_code=409, detail="Idempotency-Key already used with different amount/recipient.")
+        if not existing.response_body:
+            raise HTTPException(status_code=409, detail="Request with this Idempotency-Key is still processing.")
+        cached = json.loads(existing.response_body)
+        cached["idempotent_replay"] = True
+        return None, cached
+
+
 @app.post("/account/deposit")
 def deposit_funds(
     payload: DepositRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     amt = Decimal(str(payload.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if amt <= Decimal("0.00"):
         raise HTTPException(status_code=400, detail="Amount must be greater than zero")
 
-    account = (
-        db.query(Account)
-        .filter(Account.user_id == current_user.id)
-        .with_for_update()
-        .first()
-    )
-    if not account or account.status == "CLOSED":
-        raise HTTPException(status_code=400, detail="Active bank account not found")
+    idem_key = clean_idempotency_key(idempotency_key)
+    req_hash = compute_request_hash({"amount": f"{amt:.2f}", "description": payload.description or ""})
+    idem_row, replay = claim_idempotency_key(db, current_user.id, "/account/deposit", idem_key, req_hash)
+    if replay is not None:
+        return replay
 
-    new_balance = Decimal(str(account.balance)) + amt
-    account.balance = new_balance
-    tx_ref = f"DEP-{uuid.uuid4().hex[:12].upper()}"
-    now = datetime.now(timezone.utc)
-
-    entry = LedgerEntry(
-        account_id=account.id,
-        tx_ref=tx_ref,
-        entry_type="CREDIT",
-        amount=amt,
-        balance_after=new_balance,
-        counterparty_iban=None,
-        description=payload.description or "ACH / Cash Deposit",
-        created_at=now,
-    )
-    db.add(entry)
-    db.commit()
-
-    return {
-        "message": "USD Deposit successful",
-        "tx_ref": tx_ref,
-        "type": "CREDIT",
-        "amount": f"{amt:.2f}",
-        "balance_after": f"{new_balance:.2f}",
-        "created_at": now.isoformat(),
-    }
+    try:
+        account = db.query(Account).filter(Account.user_id == current_user.id).populate_existing().with_for_update().first()
+        if not account or account.status == "CLOSED":
+            raise HTTPException(status_code=400, detail="Active bank account not found")
+        new_balance = Decimal(str(account.balance)) + amt
+        account.balance = new_balance
+        tx_ref = f"DEP-{uuid.uuid4().hex[:12].upper()}"
+        now = datetime.now(timezone.utc)
+        db.add(LedgerEntry(account_id=account.id, tx_ref=tx_ref, entry_type="CREDIT", amount=amt, balance_after=new_balance, counterparty_iban=None, description=payload.description or "ACH / Cash Deposit", created_at=now))
+        result = {"message": "USD Deposit successful", "tx_ref": tx_ref, "type": "CREDIT", "amount": f"{amt:.2f}", "balance_after": f"{new_balance:.2f}", "created_at": now.isoformat(), "idempotent_replay": False}
+        if idem_row is not None:
+            idem_row.response_status = 200
+            idem_row.response_body = json.dumps(result)
+        db.commit()
+        return result
+    except HTTPException:
+        db.rollback()
+        raise
 
 
 @app.post("/account/transfer")
@@ -616,83 +652,53 @@ def transfer_funds(
     payload: TransferRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     amt = Decimal(str(payload.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if amt <= Decimal("0.00"):
         raise HTTPException(status_code=400, detail="Amount must be greater than zero")
 
     resolved_receiver_iban = payload.receiver_iban.strip().upper()
+    idem_key = clean_idempotency_key(idempotency_key)
+    req_hash = compute_request_hash({"receiver_iban": resolved_receiver_iban, "amount": f"{amt:.2f}", "description": payload.description or ""})
+    idem_row, replay = claim_idempotency_key(db, current_user.id, "/account/transfer", idem_key, req_hash)
+    if replay is not None:
+        return replay
 
-    sender_lookup = db.query(Account.id, Account.status).filter(Account.user_id == current_user.id).first()
-    receiver_lookup = db.query(Account.id, Account.status).filter(Account.iban == resolved_receiver_iban).first()
+    try:
+        sender_lookup = db.query(Account.id, Account.status).filter(Account.user_id == current_user.id).first()
+        receiver_lookup = db.query(Account.id, Account.status).filter(Account.iban == resolved_receiver_iban).first()
+        if not sender_lookup or sender_lookup.status == "CLOSED":
+            raise HTTPException(status_code=400, detail="Sender account is inactive or closed")
+        if not receiver_lookup:
+            raise HTTPException(status_code=404, detail="Receiver Account # (IBAN) not found")
+        if receiver_lookup.status == "CLOSED":
+            raise HTTPException(status_code=400, detail="Receiver Account # is CLOSED")
+        if sender_lookup.id == receiver_lookup.id:
+            raise HTTPException(status_code=400, detail="Cannot transfer to your own Account #")
 
-    if not sender_lookup or sender_lookup.status == "CLOSED":
-        raise HTTPException(status_code=400, detail="Sender account is inactive or closed")
-    if not receiver_lookup:
-        raise HTTPException(status_code=404, detail="Receiver Account # (IBAN) not found")
-    if receiver_lookup.status == "CLOSED":
-        raise HTTPException(status_code=400, detail="Receiver Account # is CLOSED")
-    if sender_lookup.id == receiver_lookup.id:
-        raise HTTPException(status_code=400, detail="Cannot transfer to your own Account #")
+        locked = db.query(Account).filter(Account.id.in_([sender_lookup.id, receiver_lookup.id])).order_by(Account.id.asc()).populate_existing().with_for_update().all()
+        acc_map = {a.id: a for a in locked}
+        sender_acc, receiver_acc = acc_map[sender_lookup.id], acc_map[receiver_lookup.id]
+        sender_bal, receiver_bal = Decimal(str(sender_acc.balance)), Decimal(str(receiver_acc.balance))
+        if sender_bal < amt:
+            raise HTTPException(status_code=400, detail="Insufficient USD balance")
 
-    locked_accounts = (
-        db.query(Account)
-        .filter(Account.id.in_([sender_lookup.id, receiver_lookup.id]))
-        .order_by(Account.id.asc())
-        .populate_existing()
-        .with_for_update()
-        .all()
-    )
-    acc_map = {a.id: a for a in locked_accounts}
-    sender_acc = acc_map[sender_lookup.id]
-    receiver_acc = acc_map[receiver_lookup.id]
-
-    sender_bal = Decimal(str(sender_acc.balance))
-    receiver_bal = Decimal(str(receiver_acc.balance))
-
-    if sender_bal < amt:
-        raise HTTPException(status_code=400, detail="Insufficient USD balance")
-
-    new_sender_bal = sender_bal - amt
-    new_receiver_bal = receiver_bal + amt
-
-    sender_acc.balance = new_sender_bal
-    receiver_acc.balance = new_receiver_bal
-
-    tx_ref = f"TRF-{uuid.uuid4().hex[:12].upper()}"
-    now = datetime.now(timezone.utc)
-    note = payload.description or f"Wire Transfer to {receiver_acc.iban}"
-
-    debit_entry = LedgerEntry(
-        account_id=sender_acc.id,
-        tx_ref=tx_ref,
-        entry_type="DEBIT",
-        amount=amt,
-        balance_after=new_sender_bal,
-        counterparty_iban=receiver_acc.iban,
-        description=note,
-        created_at=now,
-    )
-    credit_entry = LedgerEntry(
-        account_id=receiver_acc.id,
-        tx_ref=tx_ref,
-        entry_type="CREDIT",
-        amount=amt,
-        balance_after=new_receiver_bal,
-        counterparty_iban=sender_acc.iban,
-        description=note,
-        created_at=now,
-    )
-
-    db.add_all([debit_entry, credit_entry])
-    db.commit()
-
-    return {
-        "message": "USD Transfer completed successfully",
-        "tx_ref": tx_ref,
-        "type": "DEBIT",
-        "amount": f"{amt:.2f}",
-        "receiver_iban": receiver_acc.iban,
-        "balance_after": f"{new_sender_bal:.2f}",
-        "created_at": now.isoformat(),
-    }
+        new_sender_bal, new_receiver_bal = sender_bal - amt, receiver_bal + amt
+        sender_acc.balance, receiver_acc.balance = new_sender_bal, new_receiver_bal
+        tx_ref = f"TRF-{uuid.uuid4().hex[:12].upper()}"
+        now = datetime.now(timezone.utc)
+        note = payload.description or f"Wire Transfer to {receiver_acc.iban}"
+        db.add_all([
+            LedgerEntry(account_id=sender_acc.id, tx_ref=tx_ref, entry_type="DEBIT", amount=amt, balance_after=new_sender_bal, counterparty_iban=receiver_acc.iban, description=note, created_at=now),
+            LedgerEntry(account_id=receiver_acc.id, tx_ref=tx_ref, entry_type="CREDIT", amount=amt, balance_after=new_receiver_bal, counterparty_iban=sender_acc.iban, description=note, created_at=now),
+        ])
+        result = {"message": "USD Transfer completed successfully", "tx_ref": tx_ref, "type": "DEBIT", "amount": f"{amt:.2f}", "receiver_iban": receiver_acc.iban, "balance_after": f"{new_sender_bal:.2f}", "created_at": now.isoformat(), "idempotent_replay": False}
+        if idem_row is not None:
+            idem_row.response_status = 200
+            idem_row.response_body = json.dumps(result)
+        db.commit()
+        return result
+    except HTTPException:
+        db.rollback()
+        raise

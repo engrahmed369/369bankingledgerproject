@@ -36,6 +36,10 @@ function formatUsd(value: string | number): string {
   });
 }
 
+function createIdempotencyKey(p: string) {
+  return typeof crypto !== "undefined" && crypto.randomUUID ? `${p}-${crypto.randomUUID()}` : `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function BankingDashboardPage() {
   const [token, setToken] = useState<string>("");
   const [authMode, setAuthMode] = useState<AuthMode>("login");
@@ -64,6 +68,8 @@ export default function BankingDashboardPage() {
   const [transferAmount, setTransferAmount] = useState<string>("");
   const [transferNote, setTransferNote] = useState<string>("");
   const [showPaymentConfirm, setShowPaymentConfirm] = useState<boolean>(false);
+  const [transferIdemKey, setTransferIdemKey] = useState<string>("");
+  const [depositIdemKey, setDepositIdemKey] = useState<string>("");
 
   const [currentPwd, setCurrentPwd] = useState<string>("");
   const [newPwd, setNewPwd] = useState<string>("");
@@ -288,10 +294,13 @@ export default function BankingDashboardPage() {
     setSuccessMsg("");
     setLoading(true);
     try {
-      const res = await depositMoney(token, Number(depositAmount), depositNote);
+      const activeKey = depositIdemKey || createIdempotencyKey("dep");
+      if (!depositIdemKey) setDepositIdemKey(activeKey);
+      const res = await depositMoney(token, Number(depositAmount), depositNote, activeKey);
       setSuccessMsg(`Deposited USD ${formatUsd(res.amount)} | Ref: ${res.tx_ref}`);
       setDepositAmount("");
       setDepositNote("");
+      setDepositIdemKey("");
       await loadAccountData(token);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Deposit failed");
@@ -312,6 +321,7 @@ export default function BankingDashboardPage() {
       setErrorMsg("Amount must be greater than $0.00.");
       return;
     }
+    setTransferIdemKey(createIdempotencyKey("trf"));
     setShowPaymentConfirm(true);
   }
 
@@ -321,12 +331,9 @@ export default function BankingDashboardPage() {
     setSuccessMsg("");
     setLoading(true);
     try {
-      const res = await transferMoney(
-        token,
-        verifiedRecipient.iban,
-        Number(transferAmount),
-        transferNote
-      );
+      const activeKey = transferIdemKey || createIdempotencyKey("trf");
+      if (!transferIdemKey) setTransferIdemKey(activeKey);
+      const res = await transferMoney(token, verifiedRecipient.iban, Number(transferAmount), transferNote, activeKey);
       setSuccessMsg(
         `Sent USD ${formatUsd(res.amount)} to ${verifiedRecipient.account_title} (${
           verifiedRecipient.iban
@@ -336,6 +343,7 @@ export default function BankingDashboardPage() {
       setVerifiedRecipient(null);
       setTransferAmount("");
       setTransferNote("");
+      setTransferIdemKey("");
       setShowPaymentConfirm(false);
       await loadAccountData(token);
     } catch (err: unknown) {
@@ -897,13 +905,17 @@ export default function BankingDashboardPage() {
                   <span className="text-slate-400">Reference Note</span>
                   <span className="text-slate-200">{transferNote || "-"}</span>
                 </div>
+                <div className="flex justify-between py-1 border-t border-slate-800">
+                  <span className="text-slate-400">Idempotency Key</span>
+                  <span className="font-mono text-[11px] text-emerald-400">{transferIdemKey ? `${transferIdemKey.slice(0, 22)}...` : "-"}</span>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
                   disabled={loading || cooldownSecs > 0}
-                  onClick={() => setShowPaymentConfirm(false)}
+                  onClick={() => { setShowPaymentConfirm(false); setTransferIdemKey(""); }}
                   className="py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-sm text-slate-200"
                 >
                   Edit / Cancel
