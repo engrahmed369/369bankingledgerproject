@@ -18,7 +18,7 @@ variable "environment" {
 variable "existing_ec2_id" {
   description = "Target running EC2 instance ID to attach decoupled RDS & S3"
   type        = string
-  default     = "i-00096813c7ff5bbf6"
+  default     = "i-REPLACE_WITH_YOUR_EC2_ID"
 }
 
 variable "domain_name" {

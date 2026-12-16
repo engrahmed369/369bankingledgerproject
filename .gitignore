@@ -21,6 +21,7 @@ npm-debug.log*
 .vscode/
 us_demo_accounts.txt
 369aiventures.com*.txt
+cloudflare.md
 
 # Terraform state & sensitive variable files
 .terraform/
